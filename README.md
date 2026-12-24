@@ -80,7 +80,36 @@ Images with '-pip' include pip installed into the virtual environment, which is 
 ## Plugins
 
 Modmail supports the use of third-party plugins to extend or add functionalities to the bot.
-Plugins allow niche features as well as anything else outside the scope of core Modmail functionality. 
+Plugins allow niche features as well as anything else outside the scope of core Modmail functionality.
+
+### Custom Plugin Registries
+
+Hosts can override or extend the plugin registry using environment variables (or `config.json`). These settings are protected and cannot be changed from Discord via `?config set`.
+
+- `PLUGIN_REGISTRY_URL` — Overrides the default upstream registry URL (`https://raw.githubusercontent.com/modmail-dev/modmail/master/plugins/registry.json`). Set to `NONE` or an empty string to disable the default registry.
+- `PLUGIN_REGISTRY_EXTRA_URLS` — Comma-separated list of additional registry URLs (or a JSON array in `config.json`) merged on top of `PLUGIN_REGISTRY_URL`.
+- `REGISTRY_PLUGINS_ONLY` — When set to `true`, only plugins present in the merged registry can be installed.
+
+Supported URL schemes are `https://`, `http://`, and `file://` (for example, `file:///path/to/registry.json`). Registries are merged in order: `PLUGIN_REGISTRY_URL` first, then each entry in `PLUGIN_REGISTRY_EXTRA_URLS` from left to right. Later sources override earlier entries that share the same plugin name.
+
+For private GitHub registry URLs over `https://`, if an unauthenticated request returns `401`, `403`, or `404` and `GITHUB_TOKEN` is set, the bot retries once with that token. `GITHUB_TOKEN` is only ever sent to HTTPS GitHub hosts (`raw.githubusercontent.com`, `api.github.com`, `github.com`).
+
+Example registry JSON (`repository` is required; all other fields are optional):
+
+```json
+{
+  "my-plugin": {
+    "repository": "owner/repo",
+    "branch": "main",
+    "title": "My Plugin",
+    "description": "Short description shown in ?plugins registry.",
+    "bot_version": "4.0.0",
+    "icon_url": "https://example.com/icon.png",
+    "thumbnail_url": "https://example.com/thumb.png",
+    "image_url": "https://example.com/banner.png"
+  }
+}
+```
 
 ## Support & Issues
 

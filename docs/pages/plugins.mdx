@@ -128,3 +128,32 @@ async def on_thread_ready(self, thread, creator, category, initial_message):
 
 ## Approval request
 Create a [Pull Request](https://github.com/kyb3r/modmail/pulls) adding your plugin into [`plugins/registry.json`](https://github.com/kyb3r/modmail/blob/master/plugins/registry.json) and we will take a look at it.
+
+## Custom Plugin Registries
+
+Hosts can override or extend the default plugin registry using protected environment variables (or `config.json`):
+
+- `PLUGIN_REGISTRY_URL` — Overrides the default upstream registry URL (`https://raw.githubusercontent.com/modmail-dev/modmail/master/plugins/registry.json`). Set to `NONE` or an empty string to disable the default registry.
+- `PLUGIN_REGISTRY_EXTRA_URLS` — Comma-separated list of additional registry URLs (or a JSON array in `config.json`) merged on top of `PLUGIN_REGISTRY_URL`.
+- `REGISTRY_PLUGINS_ONLY` — When set to `true`, only plugins listed in the merged registry can be installed.
+
+Supported URL schemes are `https://`, `http://`, and `file://` (e.g., `file:///path/to/registry.json`). Registries are merged in order (`PLUGIN_REGISTRY_URL` first, then `PLUGIN_REGISTRY_EXTRA_URLS` left to right), and later entries override earlier ones with the same plugin name.
+
+For private GitHub registry URLs over `https://`, `GITHUB_TOKEN` is used as a fallback only after an unauthenticated request returns `401`, `403`, or `404`, and is only sent to `raw.githubusercontent.com`, `api.github.com`, or `github.com`.
+
+Example registry JSON (`repository` is required; other fields are optional):
+
+```json
+{
+  "my-plugin": {
+    "repository": "owner/repo",
+    "branch": "main",
+    "title": "My Plugin",
+    "description": "Short description shown in ?plugins registry.",
+    "bot_version": "4.0.0",
+    "icon_url": "https://example.com/icon.png",
+    "thumbnail_url": "https://example.com/thumb.png",
+    "image_url": "https://example.com/banner.png"
+  }
+}
+```
