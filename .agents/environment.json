@@ -1,0 +1,3 @@
+{
+  "install": "sed -i '/case \\$- in/,/esac/d' ~/.bashrc 2>/dev/null || true && (grep -qxF 'export PATH=\"$HOME/.local/bin:$PATH\"' ~/.bashrc || echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.bashrc) && export PATH=\"$HOME/.local/bin:$PATH\" && (command -v pdm >/dev/null 2>&1 || uv tool install pdm) && pdm use -f \"$(which python3)\" && pdm sync -d --no-editable --fail-fast"
+}
