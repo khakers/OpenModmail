@@ -164,12 +164,6 @@ class ConfigManager:
         "thread_creation_menu_embed_large_image": False,
         "thread_creation_menu_embed_footer_icon_url": None,
         "thread_creation_menu_embed_color": str(discord.Color.green()),
-        # --- S3 ATTACHMENT ARCHIVAL ---
-        "s3_enabled": False,  # Enable archival of attachments to S3
-        "s3_bucket": None,  # S3 bucket name for attachment storage
-        "s3_region": None,  # AWS region (e.g., us-east-1, eu-west-1)
-        "s3_endpoint": None,  # Optional custom S3 endpoint (for MinIO, etc.)
-        "s3_key_prefix": "modmail/attachments/",  # Prefix for stored objects
     }
 
     private_keys = {
@@ -220,7 +214,12 @@ class ConfigManager:
         # github access token for private repositories
         "github_token": None,
         "disable_updates": False,
-        # S3 credentials
+        # S3 attachment archival and credentials
+        "s3_enabled": False,  # Enable archival of attachments to S3
+        "s3_bucket": None,  # S3 bucket name for attachment storage
+        "s3_region": None,  # AWS region (e.g., us-east-1, eu-west-1)
+        "s3_endpoint": None,  # Optional custom S3 endpoint (for MinIO, etc.)
+        "s3_key_prefix": "modmail/attachments/",  # Prefix for stored objects
         "s3_access_key_id": None,  # AWS access key ID for S3
         "s3_secret_access_key": None,  # AWS secret access key for S3
         # Logging
@@ -352,6 +351,9 @@ class ConfigManager:
         """Refreshes internal cache with data from database"""
         for k, v in (await self.bot.api.get_config()).items():
             k = k.lower()
+            if k in self.protected_keys:
+                logger.warning("Ignoring protected configuration key %r from database.", k)
+                continue
             if k in self.all_keys:
                 self._cache[k] = v
         if not self.ready_event.is_set():
