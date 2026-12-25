@@ -513,8 +513,7 @@ class MongoDBClient(ApiClient):
             logger.critical(message)
             if "CERTIFICATE_VERIFY_FAILED" in message:
                 logger.critical(
-                    "TLS certificate verification failed while connecting to MongoDB. "
-                    "Refusing to fall back to an unverified connection."
+                    "TLS certificate verification failed while connecting to MongoDB."
                 )
                 logger.critical(
                     "To fix this error, verify there are no proxies intercepting TLS traffic, "
