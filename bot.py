@@ -1,7 +1,6 @@
 __version__ = "5.0.0-alpha.2"
 
 import asyncio
-import copy
 import hashlib
 import os
 import re
@@ -1420,13 +1419,14 @@ class ModmailBot(commands.Bot):
 
         for ctx in ctxs:
             if ctx.command:
-                old_checks = copy.copy(ctx.command.checks)
-                ctx.command.checks = [checks.has_permissions(PermissionLevel.INVALID)]
-
+                setattr(ctx, "_internal_max_permission_level", PermissionLevel.OWNER)
+                if not await checks.check_permissions(ctx, ctx.command.qualified_name):
+                    logger.warning(
+                        "Blocked autotrigger invocation of command %s.",
+                        ctx.command.qualified_name,
+                    )
+                    continue
                 await self.invoke(ctx)
-
-                ctx.command.checks = old_checks
-                continue
 
     async def get_context(self, message, *, cls=ModmailCommandContext):
         """
