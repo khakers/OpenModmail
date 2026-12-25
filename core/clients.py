@@ -504,34 +504,28 @@ class MongoDBClient(ApiClient):
         await coll.create_index("channel_id", unique=True)
         logger.debug("Successfully configured and verified database indexes.")
 
-    async def validate_database_connection(self, *, ssl_retry=True):
+    async def validate_database_connection(self):
         try:
             await self.db.command("buildinfo")
         except Exception as exc:
             logger.critical("Something went wrong while connecting to the database.")
             message = f"{type(exc).__name__}: {str(exc)}"
             logger.critical(message)
-            if "CERTIFICATE_VERIFY_FAILED" in message and ssl_retry:
-                mongo_uri = self.bot.config["connection_uri"]
-                if mongo_uri is None:
-                    mongo_uri = self.bot.config["mongo_uri"]
-                for _ in range(3):
-                    logger.warning(
-                        "FAILED TO VERIFY SSL CERTIFICATE, ATTEMPTING TO START WITHOUT SSL (UNSAFE)."
-                    )
-                logger.warning(
-                    "To fix this warning, check there's no proxies blocking SSL cert verification, "
-                    'run "Certificate.command" on MacOS, '
-                    'and check certifi is up to date "pip3 install --upgrade certifi".'
+            if "CERTIFICATE_VERIFY_FAILED" in message:
+                logger.critical(
+                    "TLS certificate verification failed while connecting to MongoDB."
                 )
-                database = parse_uri(mongo_uri).get("database") or "modmail_bot"
-                self.db = AsyncIOMotorClient(mongo_uri, tlsAllowInvalidCertificates=True)[database]
-                return await self.validate_database_connection(ssl_retry=False)
+                logger.critical(
+                    "To fix this error, verify there are no proxies intercepting TLS traffic, "
+                    "ensure your system CA certificates and certifi package are up to date "
+                    '("pip3 install --upgrade certifi"), or configure a valid CA bundle via '
+                    "tlsCAFile in CONNECTION_URI."
+                )
             if "ServerSelectionTimeoutError" in message:
                 logger.critical(
-                    "This may have been caused by not whitelisting "
-                    "IPs correctly. Make sure to whitelist all "
-                    "IPs (0.0.0.0/0) https://i.imgur.com/mILuQ5U.png"
+                    "This may have been caused by firewall or network access rules. "
+                    "Ensure your database network access list allows connections from "
+                    "the bot host's IP address."
                 )
 
             if "OperationFailure" in message:
