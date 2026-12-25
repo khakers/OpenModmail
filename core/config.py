@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 
 from core._color_data import ALL_COLORS
 from core.models import Default, DMDisabled, InvalidConfigError, getLogger
+from core.plugin_registry import DEFAULT_PLUGIN_REGISTRY_URL
 from core.time import UserFriendlyTime
 from core.utils import strtobool
 
@@ -207,6 +208,8 @@ class ConfigManager:
         "owners": None,
         "enable_presence_intent": False,
         "registry_plugins_only": False,
+        "plugin_registry_url": DEFAULT_PLUGIN_REGISTRY_URL,
+        "plugin_registry_extra_urls": None,
         # bot
         "token": None,
         "enable_plugins": True,

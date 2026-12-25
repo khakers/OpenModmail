@@ -1175,6 +1175,35 @@
             "This configuration can only be set through `.env` file or environment (config) variables."
         ]
     },
+    "registry_plugins_only": {
+        "default": "No",
+        "description": "If set to yes/true, only plugins listed in the configured plugin registry can be installed.",
+        "examples": [],
+        "notes": [
+            "This configuration can only be set through `.env` file, environment (config) variables, or `config.json`.",
+            "See also: `plugin_registry_url`, `plugin_registry_extra_urls`."
+        ]
+    },
+    "plugin_registry_url": {
+        "default": "`https://raw.githubusercontent.com/modmail-dev/modmail/master/plugins/registry.json`",
+        "description": "URL for the base plugin registry JSON file. Set this to override the default upstream registry, or set it to `NONE` (or empty) to disable the default registry.",
+        "examples": [],
+        "notes": [
+            "This configuration can only be set through `.env` file, environment (config) variables, or `config.json`.",
+            "Supported URL schemes: `https://`, `http://`, and `file://` (e.g. `file:///path/to/registry.json`).",
+            "See also: `plugin_registry_extra_urls`, `registry_plugins_only`."
+        ]
+    },
+    "plugin_registry_extra_urls": {
+        "default": "None",
+        "description": "Comma-separated list of additional plugin registry URLs (or a JSON array in `config.json`) merged on top of `plugin_registry_url`. Later sources override earlier entries with the same plugin name.",
+        "examples": [],
+        "notes": [
+            "This configuration can only be set through `.env` file, environment (config) variables, or `config.json`.",
+            "Supported URL schemes: `https://`, `http://`, and `file://` (e.g. `file:///path/to/registry.json`).",
+            "See also: `plugin_registry_url`, `registry_plugins_only`."
+        ]
+    },
     "data_collection": {
         "default": "Yes",
         "description": "Controls if bot metadata should be sent to the development team.",

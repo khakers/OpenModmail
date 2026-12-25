@@ -39,6 +39,14 @@
             "description": "If set to true, only plugins that are in the registry can be loaded.",
             "required": false
         },
+        "PLUGIN_REGISTRY_URL": {
+            "description": "Optional override URL (http://, https://, or file://) for the base plugin registry JSON. Set to NONE or empty to disable the default registry.",
+            "required": false
+        },
+        "PLUGIN_REGISTRY_EXTRA_URLS": {
+            "description": "Optional comma-separated list of additional plugin registry URLs (http://, https://, or file://) merged on top of the base registry.",
+            "required": false
+        },
 		"OAUTH2_CLIENT_ID": {
             "description": "Client ID for your application, used for built-in logviewer plugin.",
             "required": false

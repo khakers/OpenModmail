@@ -1,6 +1,5 @@
 import asyncio
 import io
-import json
 import os
 import shutil
 import sys
@@ -20,7 +19,8 @@ from packaging.version import Version
 from core import checks
 from core.models import PermissionLevel, getLogger
 from core.paginator import EmbedPaginatorSession
-from core.utils import trigger_typing, truncate, safe_typing
+from core.plugin_registry import load_plugin_registries, parse_registry_urls
+from core.utils import safe_typing, trigger_typing, truncate
 
 logger = getLogger(__name__)
 
@@ -119,7 +119,9 @@ class Plugins(commands.Cog):
     def __init__(self, bot):
         self.forced_plugins: list[str] = []
         self.bot = bot
-        self.registry = {}
+        self.registry: dict[str, dict] = {}
+        self.registry_sources: dict[str, str] = {}
+        self.registry_errors: dict[str, str] = {}
         self.loaded_plugins = set()
         self._ready_event = asyncio.Event()
 
@@ -131,9 +133,22 @@ class Plugins(commands.Cog):
             logger.info("Plugins not loaded since ENABLE_PLUGINS=false.")
 
     async def populate_registry(self):
-        url = "https://raw.githubusercontent.com/modmail-dev/modmail/master/plugins/registry.json"
-        async with self.bot.session.get(url) as resp:
-            self.registry = json.loads(await resp.text())
+        base_url = self.bot.config.get("plugin_registry_url")
+        extra_urls = self.bot.config.get("plugin_registry_extra_urls")
+        github_token = self.bot.config.get("github_token")
+        urls = parse_registry_urls(base_url, extra_urls)
+        result = await load_plugin_registries(self.bot.session, urls, github_token=github_token)
+        self.registry_errors = result.errors
+
+        if result.configured_count == 0 or result.succeeded_count > 0:
+            self.registry = result.plugins
+            self.registry_sources = result.sources
+        else:
+            logger.error(
+                "Failed to load all %d configured plugin registry source(s); keeping previous registry (%d plugin(s)).",
+                result.configured_count,
+                len(self.registry),
+            )
 
     def _get_forced_plugins(self) -> list[str]:
         env_list = os.getenv("FORCED_PLUGINS")
@@ -381,6 +396,9 @@ class Plugins(commands.Cog):
         or `@local/name` for local plugins.
         """
 
+        if self.bot.config.get("enable_plugins") and self._ready_event.is_set():
+            await self.populate_registry()
+
         plugin = await self.parse_user_input(ctx, plugin_name, check_version=True)
         if plugin is None:
             return
@@ -561,6 +579,9 @@ class Plugins(commands.Cog):
         To update all plugins, do `{prefix}plugins update`.
         """
 
+        if self.bot.config.get("enable_plugins") and self._ready_event.is_set():
+            await self.populate_registry()
+
         if plugin_name is None:
             # pylint: disable=redefined-argument-from-local
             for plugin_name in list(self.bot.config["plugins"]):
@@ -677,34 +698,44 @@ class Plugins(commands.Cog):
 
         await self.populate_registry()
 
+        if not self.registry:
+            if self.registry_errors:
+                embed = discord.Embed(
+                    color=self.bot.error_color,
+                    description="Failed to load the plugin registry. Check the bot logs for details.",
+                )
+            else:
+                embed = discord.Embed(
+                    color=self.bot.main_color,
+                    description="The plugin registry is currently empty.",
+                )
+            return await ctx.send(embed=embed)
+
         embeds = []
 
         registry = sorted(self.registry.items(), key=lambda elem: elem[0])
 
         if isinstance(plugin_name, int):
-            index = plugin_name - 1
-            if index < 0:
-                index = 0
-            if index >= len(registry):
-                index = len(registry) - 1
-        else:
-            index = next((i for i, (n, _) in enumerate(registry) if plugin_name == n), 0)
-
-        if not index and plugin_name is not None:
-            embed = discord.Embed(
-                color=self.bot.error_color,
-                description=f'Could not find a plugin with name "{plugin_name}" within the registry.',
-            )
-
-            matches = get_close_matches(plugin_name, self.registry.keys())
-
-            if matches:
-                embed.add_field(
-                    name="Perhaps you meant:",
-                    value="\n".join(f"`{m}`" for m in matches),
+            index = max(0, min(plugin_name - 1, len(registry) - 1))
+        elif plugin_name is not None:
+            index = next((i for i, (n, _) in enumerate(registry) if plugin_name == n), None)
+            if index is None:
+                embed = discord.Embed(
+                    color=self.bot.error_color,
+                    description=f'Could not find a plugin with name "{plugin_name}" within the registry.',
                 )
 
-            return await ctx.send(embed=embed)
+                matches = get_close_matches(plugin_name, self.registry.keys())
+
+                if matches:
+                    embed.add_field(
+                        name="Perhaps you meant:",
+                        value="\n".join(f"`{m}`" for m in matches),
+                    )
+
+                return await ctx.send(embed=embed)
+        else:
+            index = 0
 
         for name, details in registry:
             details = self.registry[name]
@@ -712,17 +743,19 @@ class Plugins(commands.Cog):
             branch = details.get("branch")
 
             plugin = Plugin(user, repo, name, branch)
+            description = details.get("description") or "No description provided."
+            title = details.get("title") or name
 
             embed = discord.Embed(
                 color=self.bot.main_color,
-                description=details["description"],
+                description=description,
                 url=plugin.link,
                 title=details["repository"],
             )
 
             embed.add_field(name="Installation", value=f"```{self.bot.prefix}plugins add {name}```")
 
-            embed.set_author(name=details["title"], icon_url=details.get("icon_url"), url=plugin.link)
+            embed.set_author(name=title, icon_url=details.get("icon_url"), url=plugin.link)
 
             if details.get("thumbnail_url"):
                 embed.set_thumbnail(url=details.get("thumbnail_url"))
@@ -731,16 +764,20 @@ class Plugins(commands.Cog):
                 embed.set_image(url=details.get("image_url"))
 
             if plugin in self.loaded_plugins:
-                embed.set_footer(text="This plugin is currently loaded.")
+                footer_text = "This plugin is currently loaded."
             else:
                 required_version = details.get("bot_version", False)
                 if required_version and self.bot.version < Version(required_version):
-                    embed.set_footer(
-                        text="Your bot is unable to install this plugin, "
+                    footer_text = (
+                        "Your bot is unable to install this plugin, "
                         f"minimum required version is v{required_version}."
                     )
                 else:
-                    embed.set_footer(text="Your bot is able to install this plugin.")
+                    footer_text = "Your bot is able to install this plugin."
+
+            if self.registry_errors:
+                footer_text += " (Some registry sources failed to load; check logs.)"
+            embed.set_footer(text=footer_text)
 
             embeds.append(embed)
 
@@ -757,6 +794,19 @@ class Plugins(commands.Cog):
 
         await self.populate_registry()
 
+        if not self.registry:
+            if self.registry_errors:
+                embed = discord.Embed(
+                    color=self.bot.error_color,
+                    description="Failed to load the plugin registry. Check the bot logs for details.",
+                )
+            else:
+                embed = discord.Embed(
+                    color=self.bot.main_color,
+                    description="The plugin registry is currently empty.",
+                )
+            return await ctx.send(embed=embed)
+
         registry = sorted(self.registry.items(), key=lambda elem: elem[0])
 
         pages = [""]
@@ -768,7 +818,8 @@ class Plugins(commands.Cog):
 
             plugin = Plugin(user, repo, plugin_name, branch)
 
-            desc = discord.utils.escape_markdown(details["description"].replace("\n", ""))
+            raw_desc = details.get("description") or "No description provided."
+            desc = discord.utils.escape_markdown(raw_desc.replace("\n", ""))
 
             name = f"[`{plugin.name}`]({plugin.link})"
             fmt = f"{name} - {desc}"
@@ -799,6 +850,8 @@ class Plugins(commands.Cog):
                 name="Plugin Registry",
                 icon_url=self.bot.user.display_avatar.url if self.bot.user.display_avatar else None,
             )
+            if self.registry_errors:
+                embed.set_footer(text="Some registry sources failed to load; check logs.")
             embeds.append(embed)
 
         paginator = EmbedPaginatorSession(ctx, *embeds)
