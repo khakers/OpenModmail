@@ -2,13 +2,15 @@ import asyncio
 import io
 import json
 import os
+import re
 import shutil
+import stat
 import sys
 import typing
 import zipfile
 from difflib import get_close_matches
 from importlib import invalidate_caches
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from re import match
 from site import USER_SITE
 from subprocess import PIPE
@@ -20,9 +22,25 @@ from packaging.version import Version
 from core import checks
 from core.models import PermissionLevel, getLogger
 from core.paginator import EmbedPaginatorSession
-from core.utils import trigger_typing, truncate, safe_typing
+from core.utils import safe_typing, trigger_typing, truncate
 
 logger = getLogger(__name__)
+
+_VALID_PLUGIN_SEGMENT = re.compile(r"^[A-Za-z0-9_.-]+$")
+_PLUGINS_ROOT = (Path(__file__).absolute().parent.parent / "plugins").resolve()
+_PLUGINS_CACHE_ROOT = (Path(__file__).absolute().parent.parent / "temp" / "plugins-cache").resolve()
+
+
+def _validate_plugin_segment(value: str, field_name: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in {".", ".."}
+        or ".." in value
+        or not _VALID_PLUGIN_SEGMENT.fullmatch(value)
+    ):
+        raise InvalidPluginError(f"Invalid plugin {field_name}: {value!r}")
+    return value
 
 
 class InvalidPluginError(commands.BadArgument):
@@ -32,6 +50,7 @@ class InvalidPluginError(commands.BadArgument):
 class Plugin:
     def __init__(self, user, repo=None, name=None, branch=None):
         if repo is None:
+            user = _validate_plugin_segment(user, "name")
             self.user = "@local"
             self.repo = "@local"
             self.name = user
@@ -40,11 +59,15 @@ class Plugin:
             self.url = f"@local/{user}"
             self.link = f"@local/{user}"
         else:
+            user = _validate_plugin_segment(user, "user")
+            repo = _validate_plugin_segment(repo, "repo")
+            name = _validate_plugin_segment(name, "name")
+            resolved_branch = _validate_plugin_segment(branch if branch is not None else "stable", "branch")
             self.user = user
             self.repo = repo
             self.name = name
             self.local = False
-            self.branch = branch if branch is not None else "stable"
+            self.branch = resolved_branch
             self.url = f"https://github.com/{user}/{repo}/archive/{self.branch}.zip"
             self.link = f"https://github.com/{user}/{repo}/tree/{self.branch}/{name}"
 
@@ -56,18 +79,24 @@ class Plugin:
 
     @property
     def abs_path(self):
-        return Path(__file__).absolute().parent.parent / self.path
+        resolved = (Path(__file__).absolute().parent.parent / self.path).resolve()
+        if not resolved.is_relative_to(_PLUGINS_ROOT) or resolved == _PLUGINS_ROOT:
+            raise InvalidPluginError(f"Plugin path escapes plugins directory: {self.path}")
+        return resolved
 
     @property
     def cache_path(self):
         if self.local:
             raise ValueError("No cache path for local plugins!")
-        return (
+        resolved = (
             Path(__file__).absolute().parent.parent
             / "temp"
             / "plugins-cache"
             / f"{self.user}-{self.repo}-{self.branch}.zip"
-        )
+        ).resolve()
+        if not resolved.is_relative_to(_PLUGINS_CACHE_ROOT):
+            raise InvalidPluginError(f"Plugin cache path escapes cache directory: {resolved}")
+        return resolved
 
     @property
     def ext_string(self):
@@ -94,7 +123,7 @@ class Plugin:
 
         if m is not None:
             return Plugin(*m.groups())
-        raise InvalidPluginError("Cannot decipher %s.", s)  # pylint: disable=raising-format-tuple
+        raise InvalidPluginError(f"Cannot decipher {s}.")
 
     def __hash__(self):
         return hash((self.user, self.repo, self.name, self.branch))
@@ -232,19 +261,50 @@ class Plugins(commands.Cog):
             with plugin.cache_path.open("wb") as f:
                 f.write(raw)
 
-        with zipfile.ZipFile(plugin_io) as zipf:
-            for info in zipf.infolist():
-                path = PurePath(info.filename)
-                if len(path.parts) >= 3 and path.parts[1] == plugin.name:
-                    plugin_path = plugin.abs_path / Path(*path.parts[2:])
+        target_root = plugin.abs_path.resolve()
+        try:
+            with zipfile.ZipFile(plugin_io) as zipf:
+                entries_to_extract = []
+                for info in zipf.infolist():
+                    if stat.S_ISLNK(info.external_attr >> 16):
+                        raise InvalidPluginError(
+                            f"Symlinks are not allowed in plugin archives: {info.filename}"
+                        )
+                    entry_path = PurePosixPath(info.filename)
+                    if len(entry_path.parts) >= 3 and entry_path.parts[1] == plugin.name:
+                        if (
+                            entry_path.is_absolute()
+                            or ".." in entry_path.parts
+                            or any("\\" in part or "\x00" in part for part in entry_path.parts)
+                        ):
+                            raise InvalidPluginError(
+                                f"Unsafe path in plugin archive: {info.filename}"
+                            )
+                        rel_parts = entry_path.parts[2:]
+                        if not rel_parts:
+                            if not info.is_dir():
+                                raise InvalidPluginError(
+                                    f"Unsafe path in plugin archive: {info.filename}"
+                                )
+                            continue
+                        plugin_path = (target_root / Path(*rel_parts)).resolve()
+                        if not plugin_path.is_relative_to(target_root) or (
+                            not info.is_dir() and plugin_path == target_root
+                        ):
+                            raise InvalidPluginError(
+                                f"Unsafe path in plugin archive: {info.filename}"
+                            )
+                        entries_to_extract.append((info, plugin_path))
+
+                for info, plugin_path in entries_to_extract:
                     if info.is_dir():
                         plugin_path.mkdir(parents=True, exist_ok=True)
                     else:
                         plugin_path.parent.mkdir(parents=True, exist_ok=True)
                         with zipf.open(info) as src, plugin_path.open("wb") as dst:
                             shutil.copyfileobj(src, dst)
-
-        plugin_io.close()
+        finally:
+            plugin_io.close()
 
     async def load_plugin(self, plugin):
         if not (plugin.abs_path / f"{plugin.name}.py").exists():
@@ -255,10 +315,13 @@ class Plugins(commands.Cog):
         if req_txt.exists():
             # Install PIP requirements
 
-            venv = hasattr(sys, "real_prefix") or hasattr(sys, "base_prefix")  # in a virtual env
-            user_install = " --user" if not venv else ""
-            proc = await asyncio.create_subprocess_shell(
-                f'"{sys.executable}" -m pip install --upgrade{user_install} -r "{req_txt}" -q -q',
+            in_venv = hasattr(sys, "real_prefix") or (sys.prefix != sys.base_prefix)
+            cmd = [sys.executable, "-m", "pip", "install", "--upgrade"]
+            if not in_venv:
+                cmd.append("--user")
+            cmd.extend(["-r", str(req_txt), "-q", "-q"])
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
                 stderr=PIPE,
                 stdout=PIPE,
             )
@@ -272,12 +335,15 @@ class Plugins(commands.Cog):
 
             if stderr:
                 logger.debug("[stderr]\n%s.", stderr.decode())
+
+            if proc.returncode != 0:
                 logger.error(
                     "Failed to download requirements for %s.",
                     plugin.ext_string,
                     exc_info=True,
                 )
-                raise InvalidPluginError(f"Unable to download requirements: ```\n{stderr.decode()}\n```")
+                err_text = stderr.decode() if stderr else f"pip exited with code {proc.returncode}"
+                raise InvalidPluginError(f"Unable to download requirements: ```\n{err_text}\n```")
 
             if os.path.exists(USER_SITE):
                 sys.path.insert(0, USER_SITE)
@@ -494,15 +560,19 @@ class Plugins(commands.Cog):
         self.bot.config["plugins"].remove(str(plugin))
         await self.bot.config.update()
         if not plugin.local:
+            resolved = plugin.abs_path.resolve()
+            if not resolved.is_relative_to(_PLUGINS_ROOT) or resolved == _PLUGINS_ROOT:
+                raise InvalidPluginError(f"Plugin path escapes plugins directory: {plugin.path}")
             shutil.rmtree(
-                plugin.abs_path,
+                resolved,
                 onerror=lambda *args: logger.warning(
                     "Failed to remove plugin files %s: %s", plugin, str(args[2])
                 ),
             )
             try:
-                plugin.abs_path.parent.rmdir()
-                plugin.abs_path.parent.parent.rmdir()
+                for parent in (resolved.parent, resolved.parent.parent):
+                    if parent.is_relative_to(_PLUGINS_ROOT) and parent != _PLUGINS_ROOT:
+                        parent.rmdir()
             except OSError:
                 pass  # dir not empty
 
