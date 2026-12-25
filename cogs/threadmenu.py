@@ -1,12 +1,13 @@
-import json
 import asyncio
-from copy import copy as _copy
+import json
+from typing import Optional
 
 import discord
 from discord.ext import commands
 
 from core import checks
 from core.models import PermissionLevel
+from core.utils import normalize_alias
 
 
 class ThreadCreationMenuCore(commands.Cog):
@@ -18,6 +19,26 @@ class ThreadCreationMenuCore(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
+
+    def _validate_command_callback(self, callback: str) -> Optional[str]:
+        if not isinstance(callback, str) or not callback.strip():
+            return "Callback command cannot be empty."
+        try:
+            steps = normalize_alias(callback)
+        except (IndexError, ValueError):
+            return "Invalid command syntax in callback."
+        if not steps:
+            return "Callback command cannot be empty."
+        for step in steps:
+            err = checks.validate_internal_command(
+                self.bot,
+                step,
+                PermissionLevel.ADMINISTRATOR,
+                forbid_eval=True,
+            )
+            if err is not None:
+                return err
+        return None
 
     # ----- helpers -----
     def _get_conf(self) -> dict:
@@ -238,6 +259,11 @@ class ThreadCreationMenuCore(commands.Cog):
         if callback.lower() == "cancel":
             return await ctx.send("Cancelled.")
 
+        if type_ == "command":
+            err = self._validate_command_callback(callback)
+            if err is not None:
+                return await ctx.send(f"Disallowed command callback: {err}")
+
         if type_ == "submenu" and callback not in conf["submenus"]:
             return await ctx.send("That submenu does not exist. Use `threadmenu submenu create` to add it.")
 
@@ -367,6 +393,10 @@ class ThreadCreationMenuCore(commands.Cog):
             callback = callback.lower().replace(" ", "_")
         if callback.lower() == "cancel":
             return await ctx.send("Cancelled.")
+        if type_ == "command":
+            err = self._validate_command_callback(callback)
+            if err is not None:
+                return await ctx.send(f"Disallowed command callback: {err}")
         if type_ == "submenu" and callback not in conf["submenus"]:
             return await ctx.send("That submenu does not exist. Use `threadmenu submenu create` to add it.")
 
@@ -561,6 +591,12 @@ class ThreadCreationMenuCore(commands.Cog):
         callback = (await self.bot.wait_for("message", check=check)).content
         if type_ != "command":
             callback = callback.lower().replace(" ", "_")
+        if callback.lower() == "cancel":
+            return await ctx.send("Cancelled.")
+        if type_ == "command":
+            err = self._validate_command_callback(callback)
+            if err is not None:
+                return await ctx.send(f"Disallowed command callback: {err}")
         if type_ == "submenu" and callback not in conf["submenus"]:
             return await ctx.send("That submenu does not exist. Use `threadmenu submenu create` to add it.")
 
@@ -710,6 +746,10 @@ class ThreadCreationMenuCore(commands.Cog):
             callback = callback.lower().replace(" ", "_")
         if callback.lower() == "cancel":
             return await ctx.send("Cancelled.")
+        if type_ == "command":
+            err = self._validate_command_callback(callback)
+            if err is not None:
+                return await ctx.send(f"Disallowed command callback: {err}")
         if type_ == "submenu" and callback not in conf["submenus"]:
             return await ctx.send("That submenu does not exist.")
 
@@ -824,6 +864,9 @@ class ThreadCreationMenuCore(commands.Cog):
         except json.decoder.JSONDecodeError:
             return await ctx.send("Invalid json file.")
 
+        if not isinstance(data, dict):
+            return await ctx.send("Invalid config file format.")
+
         # minimal validation
         required = {
             "enabled",
@@ -837,6 +880,32 @@ class ThreadCreationMenuCore(commands.Cog):
         }
         if not required.issubset(set(data.keys())):
             return await ctx.send("Config file missing required keys.")
+
+        if not isinstance(data["options"], dict) or not isinstance(data["submenus"], dict):
+            return await ctx.send("Config `options` and `submenus` must be JSON objects.")
+
+        for opt_key, opt in data["options"].items():
+            if not isinstance(opt, dict):
+                return await ctx.send(f"Invalid option entry for `{opt_key}`.")
+            if opt.get("type") == "command":
+                err = self._validate_command_callback(opt.get("callback", ""))
+                if err is not None:
+                    return await ctx.send(f"Disallowed command callback in option `{opt_key}`: {err}")
+
+        for sub_key, sub_opts in data["submenus"].items():
+            if not isinstance(sub_opts, dict):
+                return await ctx.send(f"Invalid submenu entry for `{sub_key}`.")
+            for opt_key, opt in sub_opts.items():
+                if not isinstance(opt, dict):
+                    return await ctx.send(
+                        f"Invalid option entry for `{opt_key}` in submenu `{sub_key}`."
+                    )
+                if opt.get("type") == "command":
+                    err = self._validate_command_callback(opt.get("callback", ""))
+                    if err is not None:
+                        return await ctx.send(
+                            f"Disallowed command callback in submenu `{sub_key}` option `{opt_key}`: {err}"
+                        )
 
         await self._save_conf(data)
         await ctx.send("Successfully loaded config into core.")
