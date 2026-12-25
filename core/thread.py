@@ -3088,6 +3088,15 @@ class ThreadManager:
 
                             ctxs = []
                             for al in normalize_alias(alias):
+                                err = checks.validate_internal_command(
+                                    self.outer_thread.bot,
+                                    al,
+                                    PermissionLevel.ADMINISTRATOR,
+                                    forbid_eval=True,
+                                )
+                                if err is not None:
+                                    logger.warning("Blocked disallowed thread menu callback '%s': %s", al, err)
+                                    continue
                                 view_ = StringView(self.outer_thread.bot.prefix + al)
                                 # Create a synthetic message object that makes the bot appear
                                 # as the author for menu-invoked command replies so the user
@@ -3116,15 +3125,11 @@ class ThreadManager:
                                 ctx_.command = self.outer_thread.bot.all_commands.get(ctx_.invoked_with)
                                 # Mark context so downstream send/reply logic can treat as system/bot
                                 setattr(ctx_, "_menu_invoked", True)
+                                setattr(ctx_, "_internal_max_permission_level", PermissionLevel.ADMINISTRATOR)
                                 ctxs.append(ctx_)
                             for ctx_ in ctxs:
                                 if ctx_.command:
-                                    old_checks = copy.copy(ctx_.command.checks)
-                                    ctx_.command.checks = [checks.has_permissions(PermissionLevel.INVALID)]
-                                    try:
-                                        await self.outer_thread.bot.invoke(ctx_)
-                                    finally:
-                                        ctx_.command.checks = old_checks
+                                    await self.outer_thread.bot.invoke(ctx_)
 
             class _ThreadCreationMenuView(discord.ui.View):
                 def __init__(
@@ -3443,6 +3448,15 @@ class ThreadManager:
 
                             ctxs = []
                             for al in normalize_alias(alias):
+                                err = checks.validate_internal_command(
+                                    self.outer_thread.bot,
+                                    al,
+                                    PermissionLevel.ADMINISTRATOR,
+                                    forbid_eval=True,
+                                )
+                                if err is not None:
+                                    logger.warning("Blocked disallowed thread menu callback '%s': %s", al, err)
+                                    continue
                                 view_ = StringView(self.outer_thread.bot.prefix + al)
                                 synthetic = DummyMessage(copy.copy(message))
                                 try:
@@ -3466,15 +3480,11 @@ class ThreadManager:
                                 ctx_.invoked_with = view_.get_word().lower()
                                 ctx_.command = self.outer_thread.bot.all_commands.get(ctx_.invoked_with)
                                 setattr(ctx_, "_menu_invoked", True)
+                                setattr(ctx_, "_internal_max_permission_level", PermissionLevel.ADMINISTRATOR)
                                 ctxs.append(ctx_)
                             for ctx_ in ctxs:
                                 if ctx_.command:
-                                    old_checks = copy.copy(ctx_.command.checks)
-                                    ctx_.command.checks = [checks.has_permissions(PermissionLevel.INVALID)]
-                                    try:
-                                        await self.outer_thread.bot.invoke(ctx_)
-                                    finally:
-                                        ctx_.command.checks = old_checks
+                                    await self.outer_thread.bot.invoke(ctx_)
 
             class _PrecreateMenuView(discord.ui.View):
                 def __init__(self, outer_thread: Thread):
