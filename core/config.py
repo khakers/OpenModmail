@@ -210,7 +210,7 @@ class ConfigManager:
         # bot
         "token": None,
         "enable_plugins": True,
-        "enable_eval": True,
+        "enable_eval": False,
         # github access token for private repositories
         "github_token": None,
         "disable_updates": False,
