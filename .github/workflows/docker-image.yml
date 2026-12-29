@@ -1,65 +1,75 @@
-
 name: Docker image
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
   push:
     branches:
       - 'stable'
-      - 'develop'
+      - 'main'
     tags:
       - 'v*'
-
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  pull_request:
+    branches:
+      - 'stable'
+      - 'main'
+  workflow_dispatch:
 
 jobs:
-  build-and-push-image:
-    runs-on: ubuntu-latest
+  docker:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: openmodmail
+            suffix: ""
+          - target: openmodmail-pip
+            suffix: "-pip"
+          - target: openmodmail-supportutils
+            suffix: "-supportutils"
+          - target: openmodmail-supportutils-pip
+            suffix: "-supportutils-pip"
+    if: ${{ github.event_name != 'pull_request' || matrix.target == 'openmodmail' }}
+    uses: docker/github-builder/.github/workflows/bake.yml@v1
     permissions:
       contents: read
+      id-token: write
       packages: write
-
-    steps:
-#      - name: Checkout repository
-#        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        
-      - name: Log in to the Container registry
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
+    with:
+      job-name-prefix: ${{ matrix.target }}
+      output: image
+      push: ${{ github.event_name != 'pull_request' && !github.event.act }}
+      target: ${{ matrix.target }}
+      cache: true
+      cache-scope: ${{ matrix.target }}
+      sbom: true
+      sign: auto
+      source-date-epoch: commit
+      set-meta-labels: true
+      set-meta-annotations: true
+      vars: |
+        GIT_COMMIT=${{ github.sha }}
+        GIT_REF=${{ github.ref_name }}
+      meta-images: ghcr.io/${{ github.repository }}
+      meta-flavor: |
+        latest=auto
+        suffix=${{ matrix.suffix }},onlatest=true
+      meta-tags: |
+        type=semver,pattern={{version}}
+        type=semver,pattern={{major}}.{{minor}}
+        type=semver,pattern={{major}}
+        type=raw,value=next,enable=${{ startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-') }}
+        type=edge
+        type=ref,event=branch
+        type=ref,event=pr
+        type=sha
+    secrets:
+      registry-auths: |
+        - registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata (tags, labels) for Docker main
-        id: docker-meta-base
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=ref,event=branch
-            type=ref,event=pr
-            type=sha
-            # set latest tag for stable releases
-            type=raw,value=latest,enable=${{ github.event.release.prerelease == false }}
-          bake-target: docker-metadata-action
-
-      - name: Build and push
-        uses: docker/bake-action@v6
-        with:
-#          source: .
-          push: ${{ ! startsWith(github.ref, 'refs/pull/') && ! github.event.act }}
-          pull: true
-          sbom: true
-          files: |            
-            ./docker-bake.hcl
-            cwd://${{ steps.docker-meta-base.outputs.bake-file }}
-          targets: openmodmail
-
-

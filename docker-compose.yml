@@ -1,6 +1,6 @@
 services:
   bot:
-    image: ghcr.io/raidensakura/modmail:stable
+    image: ghcr.io/khakers/openmodmail:latest
     container_name: modmail
     restart: always
     # env_file:

@@ -45,5 +45,19 @@ COPY --chown=modmail:modmail . /modmail
 WORKDIR /modmail
 
 ENV PATH="/modmail/.venv/bin:${PATH}"
+
+ARG GIT_COMMIT=""
+ARG GIT_REF=""
+ARG IMAGE_VARIANT="default"
+RUN python -c 'import json, os, tomllib; \
+    version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]; \
+    data = { \
+        "version": version, \
+        "git_commit": os.environ.get("GIT_COMMIT", ""), \
+        "git_ref": os.environ.get("GIT_REF", ""), \
+        "image_variant": os.environ.get("IMAGE_VARIANT", ""), \
+    }; \
+    open("build_info.json", "w", encoding="utf-8").write(json.dumps(data, indent=2) + "\n")'
+
 CMD ["python", "bot.py"]
 

@@ -145,3 +145,4 @@ compose.override.yml
 
 
 s3-data/*
+build_info.json

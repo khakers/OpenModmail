@@ -1,6 +1,6 @@
 services:
   bot:
-    image: ghcr.io/khakers/openmodmail:develop
+    image: ghcr.io/khakers/openmodmail:edge
     restart: no
     build:
         context: .

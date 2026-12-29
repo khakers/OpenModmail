@@ -1,28 +1,72 @@
-target "_common" {
-  args = {
-    PYTHON_VERSION = "3.12"
-  }
-  platforms = ["linux/amd64", "linux/arm64"]
+variable "PYTHON_VERSION" {
+  default = "3.12"
 }
 
-# placeholder for docker-metadata-action target data
+variable "GIT_COMMIT" {
+  default = ""
+}
+
+variable "GIT_REF" {
+  default = ""
+}
+
+group "default" {
+  targets = [
+    "openmodmail",
+    "openmodmail-pip",
+    "openmodmail-supportutils",
+    "openmodmail-supportutils-pip",
+  ]
+}
+
+# Placeholder for docker/metadata-action target data
 target "docker-metadata-action" {
   tags = []
 }
 
-target "openmodmail" {
-  name = "openmodmail${notequal("true",include-supportutils) ? "" : "-supportutils"}${notequal("true",include-pip) ? "" : "-pip"}"
-  inherits = ["_common", "docker-metadata-action"]
+target "_common" {
   context    = "."
   dockerfile = "Dockerfile"
-  matrix = {
-    include-supportutils = ["true", "false"]
-    include-pip          = ["true", "false"]
-  }
+  platforms  = ["linux/amd64", "linux/arm64"]
   args = {
-    INCLUDE_SUPPORTUTILS = include-supportutils
-    INCLUDE_PIP          = include-pip
+    PYTHON_VERSION = PYTHON_VERSION
+    GIT_COMMIT     = GIT_COMMIT
+    GIT_REF        = GIT_REF
   }
-  # take the tags from the docker-metadata-action target and append the suffixes based on the matrix values
-  tags = [for tag in target.docker-metadata-action.tags : "${tag}${notequal("true",include-supportutils) ? "" : "-supportutils"}${notequal("true",include-pip) ? "" : "-pip"}"]
+}
+
+target "openmodmail" {
+  inherits = ["_common", "docker-metadata-action"]
+  args = {
+    INCLUDE_SUPPORTUTILS = "false"
+    INCLUDE_PIP          = "false"
+    IMAGE_VARIANT        = "default"
+  }
+}
+
+target "openmodmail-pip" {
+  inherits = ["_common", "docker-metadata-action"]
+  args = {
+    INCLUDE_SUPPORTUTILS = "false"
+    INCLUDE_PIP          = "true"
+    IMAGE_VARIANT        = "pip"
+  }
+}
+
+target "openmodmail-supportutils" {
+  inherits = ["_common", "docker-metadata-action"]
+  args = {
+    INCLUDE_SUPPORTUTILS = "true"
+    INCLUDE_PIP          = "false"
+    IMAGE_VARIANT        = "supportutils"
+  }
+}
+
+target "openmodmail-supportutils-pip" {
+  inherits = ["_common", "docker-metadata-action"]
+  args = {
+    INCLUDE_SUPPORTUTILS = "true"
+    INCLUDE_PIP          = "true"
+    IMAGE_VARIANT        = "supportutils-pip"
+  }
 }
