@@ -1,5 +1,3 @@
-__version__ = "5.0.0-alpha.2"
-
 import asyncio
 import hashlib
 import os
@@ -44,6 +42,7 @@ from core.models import (
 from core.thread import Thread, ThreadManager
 from core.time import human_timedelta
 from core.utils import extract_forwarded_content, human_join, normalize_alias, parse_alias, truncate, tryint
+from core.version import BUILD_INFO, BuildInfo, __version__
 
 logger = getLogger(__name__)
 
@@ -183,7 +182,17 @@ class ModmailBot(commands.Bot):
     /_/                                               
         """
         )
-        logger.info("v%s", __version__)
+        logger.info("v%s", self.build_info.display_version)
+        build_parts = []
+        if self.build_info.git_commit:
+            commit_text = self.build_info.commit_label or self.build_info.git_commit
+            build_parts.append(f"commit={commit_text}")
+        if self.build_info.git_ref:
+            build_parts.append(f"ref={self.build_info.git_ref}")
+        if self.build_info.image_variant:
+            build_parts.append(f"variant={self.build_info.image_variant}")
+        if build_parts:
+            logger.info("Build info: %s", ", ".join(build_parts))
         logger.info("discord.py: v%s", discord.__version__)
 
     async def load_extensions(self):
@@ -196,6 +205,10 @@ class ModmailBot(commands.Bot):
                 logger.debug("Successfully loaded %s.", cog)
             except Exception:
                 logger.exception("Failed to load %s.", cog)
+
+    @property
+    def build_info(self) -> BuildInfo:
+        return BUILD_INFO
 
     @property
     def version(self):
@@ -562,10 +575,10 @@ class ModmailBot(commands.Bot):
         if self.using_multiple_server_setup:
             logger.info("Receiving guild ID: %s", self.modmail_guild.id)
 
-        if "dev" in __version__:
+        if self.version.is_prerelease or self.version.is_devrelease:
             logger.warning(
-                "You are running a developmental version. This should not be used in production. (v%s)",
-                __version__,
+                "You are running a prerelease/development version. Use with caution in production. (v%s)",
+                self.build_info.display_version,
             )
 
         if len(self.config["blocked"]) > 0 or len(self.config["blocked_roles"]) > 0:

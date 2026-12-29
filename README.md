@@ -67,15 +67,22 @@ This guide assume you already have Docker or Docker Compose installed.
   
 ### Docker image tags
 
-To pin to a specific version, use either the sha256 hash of the image or the commit sha. ex: `ghcr.io/khakers/openmodmail:sha-24286a`.
-For most users, the latest tag is recommended and will be updated to point to stable releases when they become available.
-> [!WARNING]
-> The latest tag currently points to development releases, but will change in the future.
+To pin to a specific version, use an immutable version tag (e.g. `ghcr.io/khakers/openmodmail:5.0.0`), a commit tag (e.g. `ghcr.io/khakers/openmodmail:sha-24286a`), or an image digest (`@sha256:...`).
+
+Available release channels:
+- `latest`: Latest stable SemVer release (recommended for production).
+- `5`, `5.0`, `5.0.0`: Major, minor, and exact stable SemVer release tags.
+- `next`: Latest prerelease tag (e.g. `alpha`, `beta`, `rc`).
+- `edge` / `stable`: Builds from the default trunk branch (unreleased changes).
+- `sha-<commit>`: Exact commit build.
 
 ### Image tag variants
 
-Images with '-supportutils' include a fixed version of the supportutils package, used by a number of plugins.
-Images with '-pip' include pip installed into the virtual environment, which is required for some plugins. It is not currently included by default
+All channels and version tags are published in four variants:
+- *(no suffix)*: Default image.
+- `-supportutils`: Includes a fixed version of the `supportutils` package used by several plugins.
+- `-pip`: Includes `pip` installed into the virtual environment (required by some plugins).
+- `-supportutils-pip`: Includes both `supportutils` and `pip`.
     
 ## Plugins
 
@@ -84,13 +91,20 @@ Plugins allow niche features as well as anything else outside the scope of core 
 
 ## Support & Issues
 
-Issues with the bot can be opened through [GitHub Issues](https://github.com/khakers/openmodmail/issues/new/choose).
+Issues with the bot can be opened through [GitHub Issues](https://github.com/khakers/OpenModmail/issues/new/choose).
+
+## Releasing
+
+OpenModmail uses SemVer tags (`vX.Y.Z`, `vX.Y.Z-alpha.N`, etc.) with `pyproject.toml` as the single source of truth for the bot version.
+
+- **Via GitHub Actions (recommended):** Run the **Prepare Release** workflow (`workflow_dispatch`) to bump `pyproject.toml` and promote `# [UNRELEASED]` in `CHANGELOG.md`. In default `pr` mode, it opens a release PR; merging it creates a **Draft GitHub Release**, and publishing that draft creates the tag and publishes the GHCR images across all variants. (Direct mode is also available when a `RELEASE_TOKEN` secret is configured.)
+- **Locally via CLI:** Run `pdm run release cut <patch|minor|major|alpha|beta|rc|finalize|X.Y.Z>` (or `python scripts/release.py cut ...`), then push with `git push --follow-tags`. Tag pushes verify the version matches `pyproject.toml`, create the GitHub Release, and publish the Docker images.
 
 ## Contributing
 
-Check out the [contributing guidelines](https://github.com/khakers/modmail/blob/stable/.github/CONTRIBUTING.md) before you get started.
+Check out the [contributing guidelines](https://github.com/khakers/OpenModmail/blob/stable/.github/CONTRIBUTING.md) before you get started.
 
-The Develop branch is deprecated. Features are created on seperate branches and then merged into main
+The `develop` branch is deprecated. `stable` is the sole trunk branch (planned to be renamed to `main`); create feature branches from it and open pull requests back to trunk.
 
 This project has included pre-commit script that automatically runs black and ruff linter on every commit.
 

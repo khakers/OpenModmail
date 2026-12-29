@@ -68,10 +68,10 @@ class GitHub:
     """
 
     BASE = "https://api.github.com"
-    REPO = BASE + "/repos/raidensakura/modmail"
+    REPO = BASE + "/repos/khakers/OpenModmail"
     MERGE_URL = BASE + "/repos/{username}/modmail/merges"
     FORK_URL = REPO + "/forks"
-    STAR_URL = BASE + "/user/starred/raidensakura/modmail"
+    STAR_URL = BASE + "/user/starred/khakers/OpenModmail"
 
     def __init__(self, bot, access_token: str = "", username: str = "", **kwargs):
         self.bot = bot
@@ -86,7 +86,7 @@ class GitHub:
 
     @property
     def BRANCH(self) -> str:
-        return "stable" if not self.bot.version.is_prerelease else "develop"
+        return "stable"
 
     async def request(
         self,

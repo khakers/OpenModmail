@@ -1,192 +1,207 @@
 import asyncio
 import re
-from subprocess import PIPE
-from typing import List
+import time
+from typing import Dict, List, Optional, Tuple
 
+import aiohttp
 from discord import Embed
+from packaging.version import InvalidVersion, Version as PackagingVersion
 
 from core.models import getLogger
 from core.utils import truncate
 
 logger = getLogger(__name__)
 
+GITHUB_REPO = "khakers/OpenModmail"
+RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30"
+RELEASES_HTML_URL = f"https://github.com/{GITHUB_REPO}/releases"
+CACHE_TTL_SECONDS = 600.0
+
 
 class Version:
-    """
-    This class represents a single version of Modmail.
+    """Represents a single published GitHub Release of OpenModmail."""
 
-    Parameters
-    ----------
-    bot : Bot
-        The Modmail bot.
-    version : str
-        The version string (ie. "v2.12.0").
-    lines : str
-        The lines of changelog messages for this version.
+    HEADING_REGEX = re.compile(r"^#{2,3}\s+(.+?)\s*$", re.MULTILINE)
 
-    Attributes
-    ----------
-    bot : Bot
-        The Modmail bot.
-    version : str
-        The version string (ie. "v2.12.0").
-    lines : str
-        A list of lines of changelog messages for this version.
-    fields : Dict[str, str]
-        A dict of fields separated by "Fixed", "Changed", etc sections.
-    description : str
-        General description of the version.
-
-    Class Attributes
-    ----------------
-    ACTION_REGEX : str
-        The regex used to parse the actions.
-    DESCRIPTION_REGEX: str
-        The regex used to parse the description.
-    """
-
-    ACTION_REGEX = r"###\s*(.+?)\s*\n(.*?)(?=###\s*.+?|$)"
-    DESCRIPTION_REGEX = r"^(.*?)(?=###\s*.+?|$)"
-
-    def __init__(self, bot, branch: str, version: str, lines: str):
+    def __init__(
+        self,
+        bot,
+        version: str,
+        body: str = "",
+        *,
+        html_url: str = "",
+        prerelease: bool = False,
+        tag_name: str = "",
+    ):
         self.bot = bot
         self.version = version.lstrip("vV")
-        self.lines = lines.strip()
-        self.fields = {}
-        self.changelog_url = f"https://github.com/raidensakura/modmail/blob/{branch}/CHANGELOG.md"
+        self.tag_name = tag_name or f"v{self.version}"
+        self.lines = (body or "").strip()
+        self.prerelease = bool(prerelease)
+        self.changelog_url = RELEASES_HTML_URL
+        self.url = html_url or f"{RELEASES_HTML_URL}/tag/{self.tag_name}"
         self.description = ""
+        self.fields: Dict[str, str] = {}
         self.parse()
 
     def __repr__(self) -> str:
-        return f'Version(v{self.version}, description="{self.description}")'
-
-    def parse(self) -> None:
-        """
-        Parse the lines and split them into `description` and `fields`.
-        """
-        self.description = re.match(self.DESCRIPTION_REGEX, self.lines, re.DOTALL)
-        self.description = self.description.group(1).strip() if self.description is not None else ""
-
-        matches = re.finditer(self.ACTION_REGEX, self.lines, re.DOTALL)
-        for m in matches:
-            try:
-                self.fields[m.group(1).strip()] = m.group(2).strip()
-            except AttributeError:
-                logger.error(
-                    "Something went wrong when parsing the changelog for version %s.",
-                    self.version,
-                    exc_info=True,
-                )
+        return f"Version(v{self.version}, prerelease={self.is_prerelease})"
 
     @property
-    def url(self) -> str:
-        return f"{self.changelog_url}#v{self.version[::2]}"
+    def parsed_version(self) -> Optional[PackagingVersion]:
+        try:
+            return PackagingVersion(self.version)
+        except InvalidVersion:
+            return None
+
+    @property
+    def is_prerelease(self) -> bool:
+        parsed = self.parsed_version
+        return self.prerelease or (parsed is not None and parsed.is_prerelease)
+
+    def parse(self) -> None:
+        """Split release notes Markdown into `description` and section `fields`."""
+        self.fields = {}
+        if not self.lines:
+            self.description = ""
+            return
+
+        matches = list(self.HEADING_REGEX.finditer(self.lines))
+        if not matches:
+            self.description = self.lines.strip()
+            return
+
+        self.description = self.lines[: matches[0].start()].strip()
+
+        for i, match in enumerate(matches):
+            raw_name = match.group(1).strip()
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(self.lines)
+            value = self.lines[match.end() : end].strip()
+            if not value:
+                continue
+
+            name = raw_name
+            suffix = 2
+            while name in self.fields:
+                name = f"{raw_name} ({suffix})"
+                suffix += 1
+            self.fields[name] = value
 
     @property
     def embed(self) -> Embed:
-        """
-        Embed: the formatted `Embed` of this `Version`.
-        """
-        embed = Embed(color=self.bot.main_color, description=self.description)
-        embed.set_author(
-            name=f"v{self.version} - Changelog",
-            icon_url=self.bot.user.display_avatar.url if self.bot.user.display_avatar else None,
-            url=self.url,
+        """Formatted Discord `Embed` for this release."""
+        description = self.description
+        if not description and not self.fields:
+            description = "No release notes provided."
+        description = truncate(description, 2048) if description else ""
+
+        embed = Embed(color=self.bot.main_color, description=description)
+        label = (
+            f"v{self.version} (Prerelease) - Changelog"
+            if self.is_prerelease
+            else f"v{self.version} - Changelog"
         )
+        icon_url = (
+            self.bot.user.display_avatar.url if self.bot.user and self.bot.user.display_avatar else None
+        )
+        embed.set_author(name=label, icon_url=icon_url, url=self.url)
+
+        footer_text = f"Current version: v{self.bot.build_info.display_version}"
+        total_chars = len(label) + len(description) + len(footer_text)
+        field_count = 0
 
         for name, value in self.fields.items():
-            embed.add_field(name=name, value=truncate(value, 1024), inline=False)
-        embed.set_footer(text=f"Current version: v{self.bot.version}")
+            if field_count >= 25:
+                break
+            field_name = truncate(name, 256)
+            field_value = truncate(value, 1024)
+            added = len(field_name) + len(field_value)
+            if total_chars + added > 5900:
+                break
+            embed.add_field(name=field_name, value=field_value, inline=False)
+            total_chars += added
+            field_count += 1
 
-        embed.set_thumbnail(url=self.bot.user.display_avatar.url if self.bot.user.display_avatar else None)
+        embed.set_footer(text=footer_text)
+        embed.set_thumbnail(url=icon_url)
         return embed
 
 
 class Changelog:
-    """
-    This class represents the complete changelog of Modmail.
+    """Release history loaded from the GitHub Releases API with in-memory TTL caching."""
 
-    Parameters
-    ----------
-    bot : Bot
-        The Modmail bot.
-    text : str
-        The complete changelog text.
+    _cache: Dict[str, Tuple[float, List[dict]]] = {}
 
-    Attributes
-    ----------
-    bot : Bot
-        The Modmail bot.
-    text : str
-        The complete changelog text.
-    versions : List[Version]
-        A list of `Version`'s within the changelog.
-
-    Class Attributes
-    ----------------
-    VERSION_REGEX : re.Pattern
-        The regex used to parse the versions.
-    """
-
-    VERSION_REGEX = re.compile(
-        r"#\s*([vV]\d+\.\d+(?:\.\d+)?(?:-\w+?)?)\s+(.*?)(?=#\s*[vV]\d+\.\d+(?:\.\d+)(?:-\w+?)?|$)",
-        flags=re.DOTALL,
-    )
-
-    def __init__(self, bot, branch: str, text: str):
+    def __init__(self, bot, releases: List[dict], *, url: str = RELEASES_HTML_URL):
         self.bot = bot
-        self.text = text
-        logger.debug("Fetching changelog from GitHub.")
-        self.versions = [Version(bot, branch, *m) for m in self.VERSION_REGEX.findall(text)]
+        self.changelog_url = url
+        self.versions: List[Version] = []
+        for release in releases:
+            if not isinstance(release, dict) or release.get("draft"):
+                continue
+            tag_name = str(release.get("tag_name") or "").strip()
+            if not tag_name:
+                continue
+            self.versions.append(
+                Version(
+                    bot,
+                    tag_name,
+                    str(release.get("body") or ""),
+                    html_url=str(release.get("html_url") or ""),
+                    prerelease=bool(release.get("prerelease")),
+                    tag_name=tag_name,
+                )
+            )
 
     @property
-    def latest_version(self) -> Version:
-        """
-        Version: The latest `Version` of the `Changelog`.
-        """
-        return self.versions[0]
+    def latest_version(self) -> Optional[Version]:
+        return self.versions[0] if self.versions else None
+
+    @property
+    def latest_stable(self) -> Optional[Version]:
+        return next((v for v in self.versions if not v.is_prerelease), None)
 
     @property
     def embeds(self) -> List[Embed]:
-        """
-        List[Embed]: A list of `Embed`'s for each of the `Version`.
-        """
         return [v.embed for v in self.versions]
 
     @classmethod
+    def clear_cache(cls) -> None:
+        cls._cache.clear()
+
+    @classmethod
     async def from_url(cls, bot, url: str = "") -> "Changelog":
-        """
-        Create a `Changelog` from a URL.
+        """Fetch releases from the GitHub Releases API with TTL caching and graceful fallback."""
+        api_url = url or RELEASES_API_URL
+        now = time.monotonic()
+        cached = cls._cache.get(api_url)
+        if cached is not None and (now - cached[0]) < CACHE_TTL_SECONDS:
+            return cls(bot, cached[1])
 
-        Parameters
-        ----------
-        bot : Bot
-            The Modmail bot.
-        url : str, optional
-            The URL to the changelog.
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": f"OpenModmail/{bot.version}",
+        }
+        timeout = aiohttp.ClientTimeout(total=10)
 
-        Returns
-        -------
-        Changelog
-            The newly created `Changelog` parsed from the `url`.
-        """
-        # get branch via git cli if available
-        proc = await asyncio.create_subprocess_shell(
-            "git branch --show-current",
-            stderr=PIPE,
-            stdout=PIPE,
-        )
-        err = await proc.stderr.read()
-        err = err.decode("utf-8").rstrip()
-        res = await proc.stdout.read()
-        branch = res.decode("utf-8").rstrip()
-        if not branch or err:
-            branch = "stable" if not bot.version.is_prerelease else "develop"
+        try:
+            async with bot.session.get(api_url, headers=headers, timeout=timeout) as resp:
+                if resp.status != 200:
+                    logger.warning("GitHub Releases API returned HTTP %s for %s.", resp.status, api_url)
+                    return cls(bot, cached[1] if cached is not None else [])
+                payload = await resp.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            logger.warning("Failed to fetch GitHub Releases from %s: %s", api_url, exc)
+            return cls(bot, cached[1] if cached is not None else [])
 
-        if branch not in ("stable", "develop"):
-            branch = "stable"
+        if not isinstance(payload, list):
+            logger.warning(
+                "Unexpected GitHub Releases payload type (%s) from %s.", type(payload).__name__, api_url
+            )
+            return cls(bot, cached[1] if cached is not None else [])
 
-        url = url or f"https://raw.githubusercontent.com/raidensakura/modmail/{branch}/CHANGELOG.md"
+        cls._cache[api_url] = (now, payload)
+        return cls(bot, payload)
 
-        async with await bot.session.get(url) as resp:
-            return cls(bot, branch, await resp.text())
+    from_releases = from_url

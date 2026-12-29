@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import traceback
+import typing
 from contextlib import redirect_stdout
 from difflib import get_close_matches
 from io import BytesIO, StringIO
@@ -12,14 +13,12 @@ from json import JSONDecodeError
 from subprocess import PIPE
 from textwrap import indent
 from typing import Union
-import typing
 
 import discord
 from aiohttp import ClientResponseError
 from discord.enums import ActivityType, Status
 from discord.ext import commands, tasks
 from discord.ext.commands.view import StringView
-from packaging.version import Version
 
 from core import checks, migrations, utils
 from core.changelog import Changelog
@@ -30,7 +29,6 @@ from core.models import (
     UnseenFormatter,
     getLogger,
 )
-from core.utils import DummyParam
 from core.paginator import EmbedPaginatorSession, MessagePaginatorSession
 from core.utils import DummyParam, trigger_typing, truncate
 
@@ -298,10 +296,21 @@ class Utility(commands.Cog):
     async def changelog(self, ctx, version: str.lower = ""):
         """Shows the changelog of the Modmail."""
         changelog = await Changelog.from_url(self.bot)
-        version = version.lstrip("v") if version else changelog.latest_version.version
+        if not changelog.versions:
+            return await ctx.send(
+                embed=discord.Embed(
+                    color=self.bot.main_color,
+                    description=(
+                        f"No published releases found yet. "
+                        f"View releases on GitHub: {changelog.changelog_url}"
+                    ),
+                )
+            )
+
+        version = version.lstrip("vV") if version else changelog.latest_version.version
 
         try:
-            index = [v.version for v in changelog.versions].index(version)
+            index = [v.version.lower() for v in changelog.versions].index(version.lower())
         except ValueError:
             return await ctx.send(
                 embed=discord.Embed(
@@ -321,9 +330,7 @@ class Utility(commands.Cog):
                 await paginator.close()
             finally:
                 logger.warning("Failed to display changelog.", exc_info=True)
-                await ctx.send(
-                    f"View the changelog here: {changelog.latest_version.changelog_url}#v{version[::2]}"
-                )
+                await ctx.send(f"View the changelog here: {changelog.versions[index].url}")
 
     @commands.command(aliases=["info"])
     @checks.has_permissions(PermissionLevel.REGULAR)
@@ -359,20 +366,38 @@ class Utility(commands.Cog):
         embed.add_field(name="Latency", value=f"{self.bot.latency * 1000:.2f} ms")
         embed.add_field(name="Python Version", value=f"`{python_version}`")
         embed.add_field(name="discord.py Version", value=f"`{dpy_version}`")
-        embed.add_field(name="Bot Version", value=f"`{self.bot.version}`")
+        version_text = f"`v{self.bot.version}`"
+        if self.bot.build_info.commit_label:
+            if self.bot.build_info.commit_url and not self.bot.build_info.dirty:
+                version_text += f" ([`{self.bot.build_info.commit_label}`]({self.bot.build_info.commit_url}))"
+            else:
+                version_text += f" (`{self.bot.build_info.commit_label}`)"
+        embed.add_field(name="Bot Version", value=version_text)
         _c_url = "https://github.com/khakers/openmodmail/graphs/contributors"
         _c = f"[and many other contributors]({_c_url})"
         embed.add_field(name="Authors", value=f"`kyb3r`, `Taki`, `fourjr`, `khakers`, `raiden_sakura` {_c}")
-        embed.add_field(name="Hosting Method", value=self.bot.hosting_method.name)
+        hosting = self.bot.hosting_method.name
+        if self.bot.build_info.image_variant:
+            hosting = f"{hosting} ({self.bot.build_info.image_variant})"
+        embed.add_field(name="Hosting Method", value=hosting)
 
         changelog = await Changelog.from_url(self.bot)
         latest = changelog.latest_version
+        latest_stable = changelog.latest_stable
 
-        if self.bot.version.is_prerelease:
-            stable = next(filter(lambda v: not Version(v.version).is_prerelease, changelog.versions))
-            footer = f"You are on the prerelease version • the latest version is v{stable.version}."
-        elif self.bot.version < Version(latest.version):
-            footer = f"A newer version is available v{latest.version}."
+        if latest is None:
+            footer = "No published releases found yet."
+        elif self.bot.version.is_prerelease or self.bot.version.is_devrelease:
+            parts = ["You are on a prerelease version"]
+            if latest.parsed_version and self.bot.version < latest.parsed_version:
+                parts.append(f"newer release available: v{latest.version}")
+            if latest_stable is not None:
+                parts.append(f"latest stable is v{latest_stable.version}")
+            footer = " • ".join(parts) + "."
+        elif latest_stable is None:
+            footer = "No stable release published yet."
+        elif latest_stable.parsed_version and self.bot.version < latest_stable.parsed_version:
+            footer = f"A newer version is available: v{latest_stable.version}."
         else:
             footer = "You are up to date with the latest version."
 

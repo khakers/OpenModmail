@@ -1,0 +1,162 @@
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type"
+        required: true
+        type: choice
+        default: alpha
+        options:
+          - alpha
+          - beta
+          - rc
+          - finalize
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: "Explicit SemVer version (required when bump is 'custom', e.g. 5.0.0-rc.1)"
+        required: false
+        type: string
+        default: ""
+      prerelease_base:
+        description: "Base bump when starting a prerelease from a stable version"
+        required: false
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+      mode:
+        description: "pr (recommended, no PAT required) or direct (requires RELEASE_TOKEN secret)"
+        required: false
+        type: choice
+        default: pr
+        options:
+          - pr
+          - direct
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    env:
+      BUMP: ${{ inputs.bump }}
+      CUSTOM_VERSION: ${{ inputs.custom_version }}
+      PRERELEASE_BASE: ${{ inputs.prerelease_base }}
+      MODE: ${{ inputs.mode }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+
+    steps:
+      - name: Validate inputs
+        run: |
+          if [ "${BUMP}" = "custom" ] && [ -z "${CUSTOM_VERSION}" ]; then
+            echo "::error::custom_version is required when bump is 'custom'."
+            exit 1
+          fi
+          if [ "${MODE}" = "direct" ] && [ "${HAS_RELEASE_TOKEN}" != "true" ]; then
+            echo "::error::mode 'direct' requires secrets.RELEASE_TOKEN because GITHUB_TOKEN cannot trigger downstream tag workflows (like docker-image.yml). Use mode 'pr' instead, or add a RELEASE_TOKEN secret."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Bump version and promote changelog
+        id: bump
+        run: |
+          TARGET="${BUMP}"
+          if [ "${BUMP}" = "custom" ]; then
+            TARGET="${CUSTOM_VERSION}"
+          fi
+          RESULT="$(python3 scripts/release.py bump "${TARGET}" --base "${PRERELEASE_BASE}" --json)"
+          echo "${RESULT}"
+          python3 -c '
+          import json, os, sys
+          data = json.loads(sys.argv[1])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key, val in data.items():
+                  out.write(f"{key}={str(val).lower() if isinstance(val, bool) else val}\n")
+          ' "${RESULT}"
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Open or update release PR
+        if: env.MODE == 'pr'
+        env:
+          CURRENT_VERSION: ${{ steps.bump.outputs.current_version }}
+          NEXT_VERSION: ${{ steps.bump.outputs.next_version }}
+          TAG: ${{ steps.bump.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.bump.outputs.is_prerelease }}
+        run: |
+          BRANCH="release/${TAG}"
+          git checkout -B "${BRANCH}"
+          git add pyproject.toml CHANGELOG.md
+          git commit -m "chore(release): ${TAG}"
+          git push --force-with-lease origin "${BRANCH}"
+
+          NOTES_FILE="$(mktemp)"
+          {
+            echo "## Release ${TAG}"
+            echo ""
+            echo "Bumps version from \`${CURRENT_VERSION}\` to \`${NEXT_VERSION}\` (prerelease: \`${IS_PRERELEASE}\`)."
+            echo ""
+            echo "### Next steps"
+            echo "1. Review and edit \`CHANGELOG.md\` if needed before merging."
+            echo "2. Merge this PR into \`${DEFAULT_BRANCH}\`."
+            echo "3. Wait for the **Release** workflow to create a **Draft GitHub Release** for \`${TAG}\`."
+            echo "4. Publish the Draft GitHub Release in the GitHub UI to create the tag and trigger the Docker image build."
+            echo ""
+            EXTRACTED="$(python3 scripts/release.py extract-notes "${NEXT_VERSION}")"
+            if [ -n "${EXTRACTED}" ]; then
+              echo "### Changelog Preview"
+              echo ""
+              echo "${EXTRACTED}"
+            fi
+          } > "${NOTES_FILE}"
+
+          EXISTING_PR="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "${EXISTING_PR}" ]; then
+            gh pr edit "${EXISTING_PR}" --title "chore(release): ${TAG}" --body-file "${NOTES_FILE}"
+          else
+            gh pr create \
+              --base "${DEFAULT_BRANCH}" \
+              --head "${BRANCH}" \
+              --title "chore(release): ${TAG}" \
+              --body-file "${NOTES_FILE}"
+          fi
+
+      - name: Commit and tag directly
+        if: env.MODE == 'direct'
+        env:
+          NEXT_VERSION: ${{ steps.bump.outputs.next_version }}
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::Tag ${TAG} already exists."
+            exit 1
+          fi
+          git add pyproject.toml CHANGELOG.md
+          git commit -m "chore(release): ${TAG}"
+          git tag -a "${TAG}" -m "Release ${TAG}"
+          git push origin "HEAD:${DEFAULT_BRANCH}" "${TAG}"

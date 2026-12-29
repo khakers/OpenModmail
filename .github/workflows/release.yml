@@ -1,0 +1,219 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - 'stable'
+      - 'main'
+    tags:
+      - 'v*'
+    paths:
+      - 'pyproject.toml'
+
+permissions:
+  contents: write
+
+jobs:
+  draft-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TARGET_BRANCH: ${{ github.ref_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check version bump
+        id: check
+        run: |
+          NEXT_VERSION="$(python3 scripts/release.py current)"
+          PREV_VERSION=""
+          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            PREV_VERSION="$(git show HEAD~1:pyproject.toml 2>/dev/null | python3 -c '
+          import sys, tomllib
+          raw = sys.stdin.read()
+          if raw.strip():
+              print(tomllib.loads(raw).get("project", {}).get("version", ""))
+          ' 2>/dev/null || true)"
+          fi
+
+          TAG="v${NEXT_VERSION}"
+          if [ "${NEXT_VERSION}" = "${PREV_VERSION}" ]; then
+            echo "Version unchanged (${NEXT_VERSION}); skipping draft release."
+            echo "should_draft=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists; skipping draft release."
+            echo "should_draft=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          IS_PRERELEASE="$(python3 -c '
+          import sys
+          v = sys.argv[1].strip().lstrip("vV").split("+", 1)[0]
+          print("true" if "-" in v else "false")
+          ' "${NEXT_VERSION}")"
+
+          {
+            echo "should_draft=true"
+            echo "version=${NEXT_VERSION}"
+            echo "tag=${TAG}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Create or update draft release
+        if: steps.check.outputs.should_draft == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          TAG: ${{ steps.check.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.check.outputs.is_prerelease }}
+        run: |
+          EXISTING_STATE="$(gh release view "${TAG}" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          if [ "${EXISTING_STATE}" = "false" ]; then
+            echo "Release ${TAG} is already published; skipping."
+            exit 0
+          fi
+
+          REPO_LOWER="${GITHUB_REPOSITORY,,}"
+          CHANNEL_TAG="latest"
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            CHANNEL_TAG="next"
+          fi
+
+          NOTES_FILE="$(mktemp)"
+          {
+            CHANGELOG_NOTES="$(python3 scripts/release.py extract-notes "${VERSION}")"
+            if [ -n "${CHANGELOG_NOTES}" ]; then
+              echo "${CHANGELOG_NOTES}"
+              echo ""
+            fi
+
+            GENERATED="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="${TAG}" \
+              -f target_commitish="${TARGET_BRANCH}" \
+              --jq '.body' 2>/dev/null || true)"
+            if [ -n "${GENERATED}" ]; then
+              echo "${GENERATED}"
+              echo ""
+            fi
+
+            echo "### Docker Images"
+            echo "- \`ghcr.io/${REPO_LOWER}:${VERSION}\` (\`ghcr.io/${REPO_LOWER}:${CHANNEL_TAG}\`)"
+            echo "- \`ghcr.io/${REPO_LOWER}:${VERSION}-pip\`"
+            echo "- \`ghcr.io/${REPO_LOWER}:${VERSION}-supportutils\`"
+            echo "- \`ghcr.io/${REPO_LOWER}:${VERSION}-supportutils-pip\`"
+          } > "${NOTES_FILE}"
+
+          if [ "${EXISTING_STATE}" = "true" ]; then
+            gh release edit "${TAG}" \
+              --draft=true \
+              --title "${TAG}" \
+              --notes-file "${NOTES_FILE}" \
+              --target "${TARGET_BRANCH}" \
+              "--prerelease=${IS_PRERELEASE}"
+          else
+            CREATE_ARGS=(
+              "${TAG}"
+              --draft
+              --title "${TAG}"
+              --notes-file "${NOTES_FILE}"
+              --target "${TARGET_BRANCH}"
+            )
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
+
+  publish-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag matches pyproject.toml version
+        run: python3 scripts/release.py check-version "${TAG}"
+
+      - name: Publish GitHub release
+        run: |
+          EXISTING_STATE="$(gh release view "${TAG}" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          if [ "${EXISTING_STATE}" = "false" ]; then
+            echo "Release ${TAG} is already published."
+            exit 0
+          fi
+
+          if [ "${EXISTING_STATE}" = "true" ]; then
+            echo "Publishing existing draft release ${TAG}."
+            gh release edit "${TAG}" --draft=false --verify-tag
+            exit 0
+          fi
+
+          VERSION="${TAG#v}"
+          IS_PRERELEASE="$(python3 -c '
+          import sys
+          v = sys.argv[1].strip().lstrip("vV").split("+", 1)[0]
+          print("true" if "-" in v else "false")
+          ' "${VERSION}")"
+
+          REPO_LOWER="${GITHUB_REPOSITORY,,}"
+          CHANNEL_TAG="latest"
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            CHANNEL_TAG="next"
+          fi
+
+          NOTES_FILE="$(mktemp)"
+          {
+            CHANGELOG_NOTES="$(python3 scripts/release.py extract-notes "${VERSION}")"
+            if [ -n "${CHANGELOG_NOTES}" ]; then
+              echo "${CHANGELOG_NOTES}"
+              echo ""
+            fi
+
+            GENERATED="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="${TAG}" \
+              --jq '.body' 2>/dev/null || true)"
+            if [ -n "${GENERATED}" ]; then
+              echo "${GENERATED}"
+              echo ""
+            fi
+
+            echo "### Docker Images"
+            echo "- \`ghcr.io/${REPO_LOWER}:${VERSION}\` (\`ghcr.io/${REPO_LOWER}:${CHANNEL_TAG}\`)"
+            echo "- \`ghcr.io/${REPO_LOWER}:${VERSION}-pip\`"
+            echo "- \`ghcr.io/${REPO_LOWER}:${VERSION}-supportutils\`"
+            echo "- \`ghcr.io/${REPO_LOWER}:${VERSION}-supportutils-pip\`"
+          } > "${NOTES_FILE}"
+
+          CREATE_ARGS=(
+            "${TAG}"
+            --verify-tag
+            --title "${TAG}"
+            --notes-file "${NOTES_FILE}"
+          )
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            CREATE_ARGS+=(--prerelease)
+          else
+            CREATE_ARGS+=(--latest)
+          fi
+          gh release create "${CREATE_ARGS[@]}"

@@ -51,6 +51,7 @@ requirements = "pdm export -o requirements.txt --without-hashes"
 # $ pdm bot
 bot = "bot.py"
 gitDescribe = "git describe --tags --dirty"
+release = "python scripts/release.py"
 
 # Manually sync with pdm sync-pre-commit
 [project]
